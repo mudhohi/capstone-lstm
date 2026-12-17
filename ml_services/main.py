@@ -35,12 +35,24 @@ from fastapi import FastAPI, HTTPException, Query
 
 BASE_DIR = Path(__file__).resolve().parent.parent  # root proyek Laravel
 DB_PATH = Path(os.getenv("DB_DATABASE", BASE_DIR / "database" / "database.sqlite"))
+DB_URL = os.getenv("DB_URL") or os.getenv("DATABASE_URL")
 
 app = FastAPI(title="Lookback Bank - LSTM service")
 
 
 def query(sql: str, params: tuple = ()) -> list[tuple]:
-    """Baca SQLite Laravel (read-only agar tidak mengunci file saat Laravel menulis)."""
+    """Baca database (PostgreSQL Supabase jika DB_URL tersedia, atau SQLite lokal read-only)."""
+    if DB_URL:
+        import psycopg2
+
+        con = psycopg2.connect(DB_URL)
+        try:
+            with con.cursor() as cur:
+                cur.execute(sql.replace("?", "%s"), params)
+                return cur.fetchall()
+        finally:
+            con.close()
+
     con = sqlite3.connect(f"{DB_PATH.as_uri()}?mode=ro", uri=True)
     try:
         return con.execute(sql, params).fetchall()
@@ -98,9 +110,16 @@ def last_closes(ticker: str, n: int, model_id: int) -> tuple[list[tuple], str]:
     return rows, source
 
 
+@app.get("/")
 @app.get("/health")
 def health():
-    return {"status": "ok", "db": str(DB_PATH), "db_exists": DB_PATH.exists()}
+    if DB_URL:
+        try:
+            query("SELECT 1")
+            return {"status": "ok", "db_mode": "postgresql", "db_ok": True}
+        except Exception as e:
+            return {"status": "degraded", "db_mode": "postgresql", "db_ok": False, "error": str(e)}
+    return {"status": "ok", "db_mode": "sqlite", "db": str(DB_PATH), "db_exists": DB_PATH.exists()}
 
 
 def _resolve_model(ticker: str, lookback: int, active_only: bool = True):
@@ -109,7 +128,7 @@ def _resolve_model(ticker: str, lookback: int, active_only: bool = True):
              JOIN stocks s ON s.id = m.stock_id
              WHERE s.ticker = ? AND m.lookback_window = ?"""
     if active_only:
-        sql += " AND m.is_active = 1"
+        sql += " AND m.is_active = TRUE"
 
     rows = query(sql, (ticker, lookback))
     if not rows:
