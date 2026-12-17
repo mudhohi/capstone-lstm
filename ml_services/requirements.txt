@@ -9,3 +9,4 @@ scikit-learn
 tensorflow>=2.16   # file .keras memerlukan Keras 3
 yfinance            # tarik OHLCV dari Yahoo Finance (halaman admin /admin/datasets)
 psycopg2-binary     # koneksi PostgreSQL (Supabase) untuk deployment cloud
+gradio>=4.0         # entrypoint SDK Gradio (gratis) di Hugging Face Spaces

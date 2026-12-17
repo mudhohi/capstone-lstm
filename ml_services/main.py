@@ -137,7 +137,10 @@ def _resolve_model(ticker: str, lookback: int, active_only: bool = True):
 
     model_file = Path(file_path)
     if not model_file.is_absolute():
-        model_file = BASE_DIR / model_file
+        if (BASE_DIR / model_file).exists():
+            model_file = BASE_DIR / model_file
+        else:
+            model_file = Path(__file__).resolve().parent / "models" / model_file.name
     if not model_file.exists():
         alt_model = model_file.parent / f"model_{ticker}.keras"
         if alt_model.exists():
