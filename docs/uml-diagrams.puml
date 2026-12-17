@@ -1,0 +1,257 @@
+' ============================================================================
+' Dokumentasi Diagram UML — VEKTORIS (Capstone LSTM Prediksi Saham Perbankan)
+' Divalidasi terhadap codebase aktual:
+'   - routes/web.php
+'   - app/Http/Middleware/EnsureUserIsAdmin.php
+'   - app/Http/Controllers/Auth/*
+'   - app/Http/Controllers/ExportController.php
+'   - app/Http/Controllers/Admin/{PreTrainedModelController,DatasetController}.php
+'   - app/Livewire/StockPrediction.php
+'   - app/Services/PredictionService.php
+'   - resources/views/livewire/stock-prediction.blade.php
+' ============================================================================
+
+' ----------------------------------------------------------------------------
+' A.1. ACTIVITY DIAGRAM 1 - ALUR PENGGUNA (USER)
+' ----------------------------------------------------------------------------
+@startuml activity_user_flow
+title Activity Diagram 1 - Alur Pengguna (User)
+
+|User|
+start
+:Buka halaman landing (/);
+
+|Sistem (Laravel & Livewire)|
+if (Sudah login & terverifikasi?) then (Tidak)
+  |User|
+  if (Sudah punya akun?) then (Ya)
+    :Buka /login, masukkan email & kata sandi;
+    |Sistem (Laravel & Livewire)|
+    :Validasi kredensial (LoginController::store);
+  else (Tidak)
+    |User|
+    :Buka /signup & isi data pendaftaran;
+    |Sistem (Laravel & Livewire)|
+    :Simpan akun & kirim OTP (SignupController::store);
+    :Alihkan ke /verify-account (verification.notice);
+    |User|
+    :Masukkan kode OTP;
+    |Sistem (Laravel & Livewire)|
+    :Verifikasi OTP (OtpVerificationController::verify);
+  endif
+  :Alihkan ke /dashboard;
+else (Ya)
+  |User|
+  :Buka /dashboard;
+endif
+
+|Sistem (Laravel & Livewire)|
+:Render halaman awal dengan skeleton ($ready = false);
+:Jalankan wire:init="init" pada StockPrediction;
+:Query data historis & teknikal dari SQLite\n(PredictionService::series & technical);
+:Kirim event prediction-loaded & technical-loaded;
+:Gambar grafik LSTM (draw() & chart.render())\ndan panel Analisa Teknikal;
+
+repeat
+  |Sistem (Laravel & Livewire)|
+  :Panggil $wire.loadForecast() -> nextDay(..., horizon=20);
+  if (Cache proyeksi 20 hari kosong?) then (Ya)
+    |FastAPI Service|
+    :Proses GET /predict?ticker=...&lookback=...&horizon=20;
+    :Kembalikan JSON proyeksi 20 hari;
+    |Sistem (Laravel & Livewire)|
+    :Simpan proyeksi ke Cache selama 10 menit;
+  else (Tidak)
+    :Ambil proyeksi 20 hari dari Cache;
+  endif
+  :Potong array sesuai $horizon & kirim event forecast-updated;
+  :Perbarui garis proyeksi (updateSeries(..., false));
+
+  |User|
+  :Lihat grafik, metrik evaluasi, & proyeksi harga;
+  :Atur slider horizon (1..20 hari, debounce 250ms)\ndan filter Analisa Teknikal (rentang, SMA, SnR);
+backward :Pilih emiten (BBCA/BBNI/BBRI/BMRI) via dropdown/kartu,\naktifkan skeleton (prediction-loading), panggil $wire.selectStock(t),\n& muat ulang data historis/teknikal dari SQLite;
+repeat while (Ganti emiten?) is (Ya) not (Tidak)
+
+|User|
+if (Unduh laporan?) then (Ya)
+  :Pilih Unduh CSV atau Unduh PDF;
+  |Sistem (Laravel & Livewire)|
+  :Jalankan ExportController\n(/export/{ticker}/{lookback}/{format});
+  |User|
+  :Terima berkas CSV atau PDF;
+else (Tidak)
+endif
+
+stop
+@enduml
+
+' ----------------------------------------------------------------------------
+' A.2. ACTIVITY DIAGRAM 2 - ALUR ADMINISTRATOR (ADMIN)
+' ----------------------------------------------------------------------------
+@startuml activity_admin_flow
+title Activity Diagram 2 - Alur Administrator (Admin)
+
+|Admin|
+start
+:Akses /admin/models atau /admin/datasets;
+
+|Sistem (Middleware & Controller)|
+if (Sudah masuk & terverifikasi?\n[middleware: auth, verified]) then (Tidak)
+  :Alihkan ke halaman Masuk (/login)\natau Verifikasi (/verify-account);
+  stop
+else (Ya)
+  if (Role === 'administrator'?\n[middleware: EnsureUserIsAdmin]) then (Tidak)
+    :Kembalikan respons HTTP 403\n("Halaman ini hanya untuk Administrator.");
+    stop
+  else (Ya)
+    if (Halaman yang dibuka?) then (Kelola Model [/admin/models])
+      :Tampilkan daftar pre-trained model\n(PreTrainedModelController::index);
+      |Admin|
+      :Pilih aksi manajemen model;
+      |Sistem (Middleware & Controller)|
+      if (Aksi model?) then (Tambah Model)
+        :Validasi & simpan berkas model/scaler/meta\n(PreTrainedModelController::store);
+        :Hapus cache proyeksi & sinkronisasi holdout\n(forgetForecasts & syncHoldoutPredictions);
+      elseif (Aksi model?) then (Ubah Model)
+        :Perbarui status aktif, metrik, atau berkas\n(PreTrainedModelController::update);
+        :Hapus cache proyeksi & sinkronisasi holdout jika perlu;
+      else (Hapus Model)
+        :Hapus berkas fisik (jika price_scaled),\nhapus cache & record (PreTrainedModelController::destroy);
+      endif
+    else (Kelola Dataset [/admin/datasets])
+      :Tampilkan daftar dataset OHLCV emiten\n(DatasetController::index);
+      |Admin|
+      :Pilih aksi manajemen dataset;
+      |Sistem (Middleware & Controller)|
+      if (Aksi dataset?) then (Tarik Yahoo Finance)
+        :Ambil data OHLCV via YfinanceClient\n& simpan ke database (DatasetController::fetch);
+      elseif (Aksi dataset?) then (Update / Refresh)
+        :Tarik data terbaru sampai hari ini\n(DatasetController::refresh);
+      elseif (Aksi dataset?) then (Unggah CSV)
+        :Parse berkas CSV via OhlcvCsvParser\n& simpan ke database (DatasetController::store);
+      else (Hapus Dataset)
+        :Hapus data harga / emiten terkait\n(DatasetController::destroy);
+      endif
+    endif
+  endif
+endif
+
+|Admin|
+:Terima notifikasi status pembaruan;
+stop
+@enduml
+
+' ----------------------------------------------------------------------------
+' B.1. SEQUENCE DIAGRAM 1 - PEMUATAN AWAL DASHBOARD & PROYEKSI (TAHAP 1 & 2)
+' ----------------------------------------------------------------------------
+@startuml sequence_dashboard_initial_load
+title Sequence Diagram 1 - Pemuatan Awal Dashboard & Proyeksi (Tahap 1 & Tahap 2)
+
+actor "User" as U
+boundary "Peramban (Alpine.js)" as UI
+control "Livewire (StockPrediction)" as Ctrl
+entity "SQLite Database" as DB
+boundary "FastAPI (/predict)" as API
+
+== Tahap 1: Pemuatan Awal & Grafik Historis ==
+
+U -> UI : Buka /dashboard
+activate UI
+
+UI -> Ctrl : Permintaan halaman GET /dashboard
+activate Ctrl
+Ctrl --> UI : Render halaman dengan skeleton ($ready = false)
+deactivate Ctrl
+
+UI -> Ctrl : wire:init="init"
+activate Ctrl
+Ctrl -> DB : series($stock, $lookback) & technical($stock, $lookback)
+activate DB
+DB --> Ctrl : Data historis OHLCV & prediksi tersimpan
+deactivate DB
+
+Ctrl --> UI : dispatch('prediction-loaded', series)\n& dispatch('technical-loaded', payload)
+deactivate Ctrl
+
+UI -> UI : draw() dan chart.render()
+UI --> U : Grafik LSTM & panel Analisa Teknikal tampil
+
+== Tahap 2: Proyeksi Masa Depan (20 Hari) ==
+
+UI -> Ctrl : $wire.loadForecast()
+activate Ctrl
+Ctrl -> Ctrl : forecast() -> nextDay($stock, $lookback, 20)
+
+opt cache proyeksi kosong
+  Ctrl -> API : GET /predict?ticker=...&lookback=...&horizon=20
+  activate API
+  API --> Ctrl : JSON proyeksi 20 hari (forecasts[])
+  deactivate API
+  Ctrl -> Ctrl : Simpan ke Cache (10 menit)
+end
+
+Ctrl --> UI : dispatch('forecast-updated', forecast)
+deactivate Ctrl
+
+UI -> UI : setForecast() -> chart.updateSeries(..., false)
+UI --> U : Proyeksi 20 hari & metrik target tampil
+deactivate UI
+
+@enduml
+
+' ----------------------------------------------------------------------------
+' B.2. SEQUENCE DIAGRAM 2 - PERGANTIAN EMITEN & PERUBAHAN HORIZON
+' ----------------------------------------------------------------------------
+@startuml sequence_stock_change_and_horizon
+title Sequence Diagram 2 - Pergantian Emiten & Perubahan Horizon
+
+actor "User" as U
+boundary "Peramban (Alpine.js)" as UI
+control "Livewire (StockPrediction)" as Ctrl
+entity "SQLite Database" as DB
+entity "Cache" as Cache
+
+== Pergantian Emiten ==
+
+U -> UI : Pilih emiten baru (dropdown / kartu)
+activate UI
+UI -> UI : $dispatch('prediction-loading')\n(skeleton aktif, forecast = [])
+UI -> Ctrl : $wire.selectStock(t)
+activate Ctrl
+
+Ctrl -> Ctrl : alignLookback(), $forecastReady = false
+Ctrl -> DB : series($stock, $lookback) & technical($stock, $lookback)
+activate DB
+DB --> Ctrl : Data historis & teknikal emiten baru
+deactivate DB
+
+Ctrl --> UI : dispatch('prediction-loaded', series)\n& dispatch('technical-loaded', payload)
+deactivate Ctrl
+
+UI -> UI : draw() & chart.render(),\nlalu $wire.loadForecast() (seperti Tahap 2)
+UI --> U : Grafik & proyeksi emiten baru tampil
+deactivate UI
+
+== Perubahan Horizon ==
+
+U -> UI : Geser slider horizon (1..20)
+activate UI
+UI -> Ctrl : wire:model.live.debounce.250ms="horizon"
+activate Ctrl
+Ctrl -> Ctrl : updatedHorizon()
+
+Ctrl -> Cache : nextDay() baca "lstm:forecast:{ticker}:{lookback}:20"
+activate Cache
+Cache --> Ctrl : Data proyeksi 20 hari
+deactivate Cache
+
+Ctrl -> Ctrl : array_slice($all['forecasts'], 0, $horizon)
+Ctrl --> UI : dispatch('forecast-updated', forecast)
+deactivate Ctrl
+
+UI -> UI : setForecast() -> chart.updateSeries(..., false)
+UI --> U : Proyeksi & target hari ke-N diperbarui
+deactivate UI
+
+@enduml

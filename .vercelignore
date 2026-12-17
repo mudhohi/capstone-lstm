@@ -1,0 +1,14 @@
+/vendor
+/node_modules
+/public/build
+/storage/*.key
+/storage/logs/*
+/tests
+/ml_services
+/hasil_capstone
+/app/hasil_prediksi_saham
+/*.csv
+/*.py
+.env
+.env.*
+!.env.example
