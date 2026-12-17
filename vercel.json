@@ -21,6 +21,8 @@
     "APP_ENV": "production",
     "APP_DEBUG": "false",
     "LOG_CHANNEL": "stderr",
+    "DB_CONNECTION": "pgsql",
+    "DB_SSLMODE": "require",
     "CACHE_STORE": "array",
     "SESSION_DRIVER": "cookie",
     "APP_CONFIG_CACHE": "/tmp/config.php",
